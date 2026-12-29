@@ -16,6 +16,7 @@
 #include "bit-rot.h"
 #include "bit-rot-scrub.h"
 #include <pthread.h>
+#include <openssl/evp.h>
 #include "bit-rot-bitd-messages.h"
 
 #define BR_HASH_CALC_READ_SIZE (128 * 1024)
@@ -271,7 +272,7 @@ out:
  */
 static int32_t
 br_object_read_block_and_sign(xlator_t *this, fd_t *fd, br_child_t *child,
-                              off_t offset, size_t size, SHA256_CTX *sha256)
+                              off_t offset, size_t size, EVP_MD_CTX *ctx)
 {
     int32_t ret = -1;
     tbf_t *tbf = NULL;
@@ -308,7 +309,7 @@ br_object_read_block_and_sign(xlator_t *this, fd_t *fd, br_child_t *child,
     for (i = 0; i < count; i++) {
         TBF_THROTTLE_BEGIN(tbf, TBF_OP_HASH, iovec[i].iov_len);
         {
-            SHA256_Update(sha256, (const unsigned char *)(iovec[i].iov_base),
+            EVP_DigestUpdate(ctx, (const unsigned char *)(iovec[i].iov_base),
                           iovec[i].iov_len);
         }
         TBF_THROTTLE_BEGIN(tbf, TBF_OP_HASH, iovec[i].iov_len);
@@ -332,18 +333,23 @@ br_calculate_obj_checksum(unsigned char *md, br_child_t *child, fd_t *fd)
     size_t block = BR_HASH_CALC_READ_SIZE;
     xlator_t *this = NULL;
 
-    SHA256_CTX sha256;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_create();
+    const EVP_MD *sha256 = EVP_sha256();
 
     GF_VALIDATE_OR_GOTO("bit-rot", child, out);
     GF_VALIDATE_OR_GOTO("bit-rot", fd, out);
 
     this = child->this;
 
-    SHA256_Init(&sha256);
+    if (!ctx || !EVP_DigestInit_ex2(ctx, sha256, NULL)) {
+        gf_smsg(this->name, GF_LOG_ERROR, 0, BRB_MSG_CHECKSUM_CTX_INIT_FAILED,
+                "object-gfid=%s", uuid_utoa(fd->inode->gfid), NULL);
+        goto out;
+    }
 
     while (1) {
         ret = br_object_read_block_and_sign(this, fd, child, offset, block,
-                                            &sha256);
+                                            ctx);
         if (ret < 0) {
             gf_smsg(this->name, GF_LOG_ERROR, 0, BRB_MSG_BLOCK_READ_FAILED,
                     "offset=%" PRIu64, offset, "object-gfid=%s",
@@ -358,7 +364,7 @@ br_calculate_obj_checksum(unsigned char *md, br_child_t *child, fd_t *fd)
     }
 
     if (ret == 0)
-        SHA256_Final(md, &sha256);
+        EVP_DigestFinal_ex(ctx, md, NULL);
 
 out:
     return ret;
