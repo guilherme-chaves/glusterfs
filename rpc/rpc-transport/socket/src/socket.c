@@ -30,6 +30,7 @@
 #include <errno.h>
 #include <rpc/xdr.h>
 #include <sys/ioctl.h>
+#include <openssl/evp.h>
 #define GF_LOG_ERRNO(errno) ((errno == ENOTCONN) ? GF_LOG_DEBUG : GF_LOG_ERROR)
 #define SA(ptr) ((struct sockaddr *)ptr)
 
@@ -4170,18 +4171,18 @@ ssl_setup_connection_params(rpc_transport_t *this)
 
         if (bio != NULL) {
 #ifdef HAVE_OPENSSL_DH_H
-            DH *dh;
+            EVP_PKEY *dh;
             unsigned long err;
 
-            dh = PEM_read_bio_DHparams(bio, NULL, NULL, NULL);
+            dh = PEM_read_bio_Parameters(bio, NULL);
             BIO_free(bio);
-            if (dh != NULL) {
+            if (dh != NULL && EVP_PKEY_is_a(dh, "DH")) {
 #if SSL_OP_SINGLE_DH_USE != 0
                 /* Has no effect in never versions of OpenSSL. */
                 SSL_CTX_set_options(priv->ssl_ctx, SSL_OP_SINGLE_DH_USE);
 #endif /* SSL_OP_SINGLE_DH_USE */
                 SSL_CTX_set_tmp_dh(priv->ssl_ctx, dh);
-                DH_free(dh);
+                EVP_PKEY_free(dh);
             } else {
                 err = ERR_get_error();
                 gf_log(this->name, GF_LOG_ERROR,
@@ -4197,28 +4198,24 @@ ssl_setup_connection_params(rpc_transport_t *this)
 
         if (ec_curve != NULL) {
 #ifdef HAVE_OPENSSL_ECDH_H
-            int nid;
             unsigned long err;
 
-            nid = OBJ_sn2nid(ec_curve);
-            if (nid != 0) {
-                EC_KEY *ecdh = NULL;
-                ecdh = EC_KEY_new_by_curve_name(nid);
+            EVP_PKEY *ecdh = NULL;
+            ecdh = EVP_EC_gen(ec_curve);
 
-                if (ecdh != NULL) {
+            if (ecdh != NULL) {
 #if SSL_OP_SINGLE_ECDH_USE != 0
-                    /* Has no effect in never versions of OpenSSL. */
-                    SSL_CTX_set_options(priv->ssl_ctx, SSL_OP_SINGLE_ECDH_USE);
+                /* Has no effect in never versions of OpenSSL. */
+                SSL_CTX_set_options(priv->ssl_ctx, SSL_OP_SINGLE_ECDH_USE);
 #endif /* SSL_OP_SINGLE_ECDH_USE */
-                    SSL_CTX_set_tmp_ecdh(priv->ssl_ctx, ecdh);
-                    EC_KEY_free(ecdh);
-                } else {
-                    err = ERR_get_error();
-                    gf_log(this->name, GF_LOG_ERROR,
-                           "failed to load EC curve %s: %s. "
-                           "ECDH ciphers are disabled.",
-                           ec_curve, ERR_error_string(err, NULL));
-                }
+                SSL_CTX_set_tmp_ecdh(priv->ssl_ctx, ecdh);
+                EVP_PKEY_free(ecdh);
+            } else {
+                err = ERR_get_error();
+                gf_log(this->name, GF_LOG_ERROR,
+                        "failed to load EC curve %s: %s. "
+                        "ECDH ciphers are disabled.",
+                        ec_curve, ERR_error_string(err, NULL));
             }
 #else  /* HAVE_OPENSSL_ECDH_H */
             gf_log(this->name, GF_LOG_ERROR, "OpenSSL has no ECDH support");
